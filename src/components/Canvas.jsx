@@ -672,7 +672,11 @@ export default function Canvas() {
               <path d="M8 13V6a1.5 1.5 0 0 1 3 0v6-8a1.5 1.5 0 0 1 3 0v8-6a1.5 1.5 0 0 1 3 0v7-3a1.5 1.5 0 0 1 3 0v6a6 6 0 0 1-6 6h-1a6 6 0 0 1-4.8-2.4L4 14a1.5 1.5 0 0 1 2.3-1.9L8 14" />
             </svg>
           ) },
-          { id: 'rectangle', label: 'Rectangle', icon: '▭' },
+          { id: 'rectangle', label: 'Rectangle', icon: (
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5">
+              <rect x="3" y="5" width="18" height="14" rx="2" />
+            </svg>
+          ) },
           { id: 'delete', label: 'Delete', icon: (
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5">
               <path d="M3 6h18M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14M10 10v7M14 10v7" />
@@ -883,6 +887,7 @@ export default function Canvas() {
               <section>
                 <h3 className="font-semibold uppercase tracking-wide text-slate-800">Instructions</h3>
                 <ul className="mt-2 list-disc space-y-1.5 pl-5">
+                  <li><strong>Creating a Scene (Rectangle Tool):</strong> Select the Rectangle tool to draw and create a new scene.</li>
                   <li><strong>Scene Structure:</strong> Each rectangle represents a single scene. Connect scenes using arrows to define a story flow.</li>
                   <li><strong>Connecting Arrows (Palm Tool):</strong> Select the palm (Move) tool in order to connect arrows between scenes.</li>
                   <li><strong>Crown Node:</strong> The first scene of the story must be designated as the crown node by selecting the node and clicking on the crown button.</li>

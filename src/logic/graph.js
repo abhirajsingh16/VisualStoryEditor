@@ -1,3 +1,5 @@
+import { visibleNodeLabel } from './displayLabels.js'
+
 export const OUTCOMES = ['win', 'lose']
 const outcomeLabels = { win: 'Win', lose: 'Lose' }
 const isOutcome = (value) => OUTCOMES.includes(value)
@@ -107,7 +109,7 @@ export function analyzeGraph({ rectangles, connections, firstNodeId }) {
   const cycleNodes = new Set()
   const diagnostics = []
   const warnings = rectangles.filter((node) => node.isMinigame && !validation.get(node.id).complete)
-    .map((node) => ({ nodeId: node.id, message: `Minigame ${node.id}: ${validation.get(node.id).messages.join(' ')}` }))
+    .map((node) => ({ nodeId: node.id, message: validation.get(node.id).messages.join(' ') }))
   const nodeStates = new Map(rectangles.map((node) => [node.id, {
     label: null, status: 'unassigned', cycle: false, ...validation.get(node.id),
     outputs: node.isMinigame
@@ -201,7 +203,7 @@ export function analyzeGraph({ rectangles, connections, firstNodeId }) {
     })
     if (candidates.some((candidate) => !sameAssignments(candidate, candidates[0]))) {
       diagnostics.push({ code: 'ambiguous', nodeIds: [id], assignments: candidates.map((candidate) => [...candidate]) })
-      return fail('ambiguous', `Numbering unavailable: conflicting branch assignments reach node ${id} before their required merge. Resolve the cross-connections; no branch assignment was guessed.`)
+      return fail('ambiguous', 'Numbering unavailable: conflicting branch assignments meet before their required merge. Resolve the cross-connections; no branch assignment was guessed.')
     }
     const active = candidates[0] ?? new Map()
     assignments.set(id, active)
@@ -298,19 +300,21 @@ export function toggleMinigame(document, id) {
   const used = new Set(document.rectangles.filter((node) => node.isMinigame).map((node) => String(node.minigameNumber)))
   let number = 1
   while (used.has(String(number))) number++
-  return success({ ...document, rectangles: document.rectangles.map((node) => node.id === id
+  return success({ ...document,
+    connections: selected.isMinigame ? document.connections : document.connections.filter((edge) => edge.sourceId !== id),
+    rectangles: document.rectangles.map((node) => node.id === id
     ? { ...node, isMinigame: !selected.isMinigame, minigameNumber: selected.isMinigame ? null : number }
     : node) })
 }
 
-export function connectionControls(document, id) {
+export function connectionControls(document, id, graph) {
   const edge = document.connections.find((item) => item.id === id)
   if (!edge) return null
   const source = document.rectangles.find((node) => node.id === edge.sourceId)
   const outgoing = document.connections.filter((item) => item.sourceId === edge.sourceId)
   const index = outgoing.findIndex((item) => item.id === id)
   return {
-    sourceId: edge.sourceId, isMinigame: !!source?.isMinigame,
+    sourceId: edge.sourceId, sourceLabel: visibleNodeLabel(source, graph, document.firstNodeId), isMinigame: !!source?.isMinigame,
     outcome: edge.outcome ?? null, storedLabel: edge.label ?? '',
     canEarlier: !source?.isMinigame && index > 0,
     canLater: !source?.isMinigame && index < outgoing.length - 1,

@@ -5,6 +5,8 @@ import {
   connectionControls, canEditConnectionLabel, setConnectionLabel, removeNode, removeConnection, toggleFirstNode,
 } from '../logic/graph.js'
 import { createHistory, recordHistory, stepHistory, sameDocument } from '../logic/history.js'
+import { exportStory } from '../logic/exportStory.js'
+import { visibleNodeLabel } from '../logic/displayLabels.js'
 
 function rectangleBetween(start, end) {
   return {
@@ -240,7 +242,7 @@ export default function Canvas() {
   const [actionError, setActionError] = useState(null)
   const topologyKey = graphKey({ rectangles, connections, firstNodeId })
   const graph = useMemo(() => analyzeGraphKey(topologyKey), [topologyKey])
-  const controls = connectionControls({ rectangles, connections, firstNodeId }, selectedConnectionId)
+  const controls = connectionControls({ rectangles, connections, firstNodeId }, selectedConnectionId, graph)
 
   const endText = useCallback(() => {
     if (editingSessionRef.current?.kind === 'text') {
@@ -630,6 +632,9 @@ export default function Canvas() {
         </button>
         <button type="button" aria-label="Comment" title="Comment" disabled={!selected} onClick={() => editComment(selected)} className={`${buttonClass} text-xl text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40`}>#</button>
         <button type="button" disabled={!selected} onClick={fitToText} className="h-10 whitespace-nowrap rounded-lg px-3 text-xs font-medium text-slate-600 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-40">Fit to Text</button>
+        <button type="button" aria-label="Export JSON" title="Export JSON"
+          onClick={() => setActionError(exportStory({ rectangles, connections, firstNodeId }, graph).error)}
+          className="h-10 shrink-0 whitespace-nowrap rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-600 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">Export JSON</button>
         <p aria-live="polite" className="sr-only">{tool} tool active. Escape cancels the current interaction.</p>
       </div>
       <div
@@ -719,7 +724,7 @@ export default function Canvas() {
             <div className="absolute left-full top-1/2 z-10 ml-4 flex -translate-y-1/2 flex-col gap-2">
               {graph.nodeStates.get(rectangle.id)?.outputs.map((output) => (
                 <button key={output.outcome ?? 'normal'} type="button" data-output={output.outcome ?? 'normal'}
-                  aria-label={output.outcome ? `Connect ${output.label} from rectangle ${rectangle.id}` : `Connect rectangle ${rectangle.id}`}
+                  aria-label={output.outcome ? `Connect ${output.label} from ${visibleNodeLabel(rectangle, graph, firstNodeId)}` : `Connect from ${visibleNodeLabel(rectangle, graph, firstNodeId)}`}
                   title={`Drag to connect${output.outcome ? ` ${output.label}` : ''}`} disabled={tool !== 'move'}
                   onPointerDown={(event) => startConnection(event, rectangle, output.outcome)}
                   onDoubleClick={(event) => event.stopPropagation()}
@@ -764,12 +769,12 @@ export default function Canvas() {
         <p role={graph.diagnostics.length ? 'alert' : 'status'}>{graph.message}</p>
         {graph.warnings.length > 0 && <details className="mt-2 text-amber-800">
           <summary className="cursor-pointer">{graph.warnings.length} incomplete minigame{graph.warnings.length === 1 ? '' : 's'}</summary>
-          <ul className="mt-2 max-h-32 space-y-2 overflow-auto">{graph.warnings.map((warning) => <li key={warning.nodeId}>{warning.message}</li>)}</ul>
+          <ul className="mt-2 max-h-32 space-y-2 overflow-auto">{graph.warnings.map((warning) => <li key={warning.nodeId}>Minigame “{visibleNodeLabel(rectangles.find((node) => node.id === warning.nodeId), graph, firstNodeId)}”: {warning.message}</li>)}</ul>
         </details>}
         {actionError && <p role="alert" className="mt-2 text-red-700">{actionError}</p>}
       </aside>
       {controls && <aside aria-label="Connection controls" className="absolute bottom-4 left-4 z-30 max-w-80 rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-600 shadow-lg">
-        <p className="font-semibold">Connection from node {controls.sourceId}</p>
+        <p className="font-semibold">Connection from {controls.sourceLabel}</p>
         <p className="mt-1">{controls.orderText}</p>
         {controls.isMinigame || controls.outcome ? <div className="mt-2">
           <p>{controls.isMinigame ? 'Assign an outcome. Win/Lose labels are fixed.' : 'Stored outcome (inactive on a normal node).'}</p>

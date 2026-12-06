@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  analyzeGraphKey, graphKey, connectionGeometry, outputAnchor, connectionPresentation,
+  connectNodes, assignOutcome, reorderConnection, toggleMinigame as toggleMinigameNode,
+  connectionControls, canEditConnectionLabel, setConnectionLabel, removeNode, removeConnection, toggleFirstNode,
+} from '../logic/graph.js'
+import { createHistory, recordHistory, stepHistory, sameDocument } from '../logic/history.js'
 
 function rectangleBetween(start, end) {
   return {
@@ -22,14 +28,52 @@ function hitRectangle(items, point) {
   return [...items].reverse().find((item) => point.x >= item.x && point.x <= item.x + item.width && point.y >= item.y && point.y <= item.y + item.height)
 }
 
-function connectionPoints(source, target) {
-  const start = { x: source.x + source.width, y: source.y + source.height / 2 }
-  const center = { x: target.x + target.width / 2, y: target.y + target.height / 2 }
-  const dx = start.x - center.x || (start.y === center.y ? -1 : 0)
-  const dy = start.y - center.y
-  // Intersect the line with the target boundary, including targets above or left.
-  const scale = 1 / Math.max(Math.abs(dx) / (target.width / 2), Math.abs(dy) / (target.height / 2))
-  return { start, end: { x: center.x + dx * scale, y: center.y + dy * scale } }
+// Only document data belongs in history. Viewport and UI state stay independent.
+function useCanvasHistory() {
+  const [document, setDocument] = useState({ rectangles: [], connections: [], firstNodeId: null })
+  const currentRef = useRef(document)
+  const historyRef = useRef(createHistory(document))
+  const transactionRef = useRef(null)
+  const [availability, setAvailability] = useState({ canUndo: false, canRedo: false })
+
+  const refresh = useCallback(() => {
+    const pending = transactionRef.current && !sameDocument(transactionRef.current, currentRef.current)
+    setAvailability({ canUndo: !!pending || historyRef.current.past.length > 0, canRedo: !pending && historyRef.current.future.length > 0 })
+  }, [])
+  const commit = useCallback(() => {
+    transactionRef.current = null
+    historyRef.current = recordHistory(historyRef.current, currentRef.current)
+    refresh()
+  }, [refresh])
+  const begin = useCallback(() => {
+    commit()
+    transactionRef.current = currentRef.current
+  }, [commit])
+  const change = useCallback((updater) => {
+    const next = updater(currentRef.current)
+    if (sameDocument(currentRef.current, next)) return
+    if (!transactionRef.current) historyRef.current = recordHistory(historyRef.current, next)
+    currentRef.current = next
+    setDocument(next)
+    refresh()
+  }, [refresh])
+  const cancel = useCallback(() => {
+    if (transactionRef.current) {
+      currentRef.current = transactionRef.current
+      setDocument(transactionRef.current)
+      transactionRef.current = null
+    }
+    refresh()
+  }, [refresh])
+  const travel = useCallback((direction) => {
+    commit()
+    historyRef.current = stepHistory(historyRef.current, direction)
+    currentRef.current = historyRef.current.present
+    setDocument(currentRef.current)
+    refresh()
+  }, [commit, refresh])
+  const setRectangles = useCallback((update) => change((state) => ({ ...state, rectangles: typeof update === 'function' ? update(state.rectangles) : update })), [change])
+  return { ...document, ...availability, change, begin, commit, cancel, travel, setRectangles }
 }
 
 const minimumSize = 48
@@ -99,7 +143,7 @@ function RectangleComment({ rectangle, editing, onEdit, onChange, onFinish }) {
 }
 
 // Each editor owns its draft: Escape never writes to the canvas state.
-function InlineEditor({ initialValue, label, prefix, maxLength, onCommit, onCancel }) {
+function InlineEditor({ initialValue, label, prefix, maxLength, centered = false, onCommit, onCancel }) {
   const [draft, setDraft] = useState(initialValue)
   const inputRef = useRef(null)
   const rootRef = useRef(null)
@@ -133,26 +177,33 @@ function InlineEditor({ initialValue, label, prefix, maxLength, onCommit, onCanc
           event.preventDefault()
           finish(event.key === 'Enter')
         }
-      }} className="min-w-0 flex-1 select-text bg-transparent text-xs outline-none" />
+      }} className={`min-w-0 flex-1 select-text bg-transparent text-xs outline-none ${centered ? 'text-center' : ''}`} />
   </div>
 }
 
-function MinigameLabel({ rectangle, crowned, onSelect, onNumberChange }) {
-  const [editing, setEditing] = useState(false)
-  const headerWidth = Math.max(64, String(rectangle.minigameNumber).length * 8 + 20) + (crowned ? 28 : 0)
+function nodeHasHeader(rectangle, state, crowned) {
+  return !!(state?.label || state?.status === 'unconnected' || rectangle.isMinigame || crowned)
+}
+
+function NodeHeader({ rectangle, state, crowned, onSelect }) {
+  const graphLabel = state?.label ?? (state?.status === 'unconnected' ? 'Unconnected' : '')
+  const graphWidth = graphLabel ? graphLabel.length * 8 + 8 : 0
+  const minigameLabel = rectangle.isMinigame ? `M${rectangle.minigameNumber}` : ''
+  const minigameWidth = minigameLabel ? minigameLabel.length * 8 + 8 : 0
+  const headerWidth = Math.max(32, graphWidth + minigameWidth + (crowned ? 24 : 0))
   const insetX = Math.min(12, rectangle.width / 4)
   const insetY = Math.min(12, rectangle.height / 4)
-  return <svg data-minigame-label={rectangle.id} x={insetX} y={insetY} width={Math.max(1, rectangle.width - insetX * 2)} height={Math.min(20, rectangle.height / 2)}
-    viewBox={`0 0 ${headerWidth} 20`} preserveAspectRatio="xMinYMin meet">
-    <foreignObject width={headerWidth - (crowned ? 28 : 0)} height="20"
-      onPointerDown={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
-      {editing ? <InlineEditor initialValue={String(rectangle.minigameNumber)} label="Minigame number" prefix="M" maxLength={16}
-        onCommit={(value) => { onNumberChange(value); setEditing(false) }} onCancel={() => setEditing(false)} /> :
-        <button type="button" title="Double-click to edit minigame number" onClick={onSelect}
-          onDoubleClick={() => { onSelect(); setEditing(true) }}
-          className="block h-5 max-w-full truncate rounded px-1 text-left text-xs font-bold leading-5 text-indigo-900 hover:bg-white/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-indigo-500">M{rectangle.minigameNumber}</button>}
-    </foreignObject>
-    {crowned && <svg data-crown-badge={rectangle.id} aria-label="First node" x={headerWidth - 20} y="2" width="16" height="16" viewBox="0 0 24 24"
+  if (!nodeHasHeader(rectangle, state, crowned)) return null
+  return <svg data-node-header={rectangle.id} x={insetX} y={insetY} width={Math.max(1, rectangle.width - insetX * 2)} height={Math.min(20, rectangle.height / 2)}
+    viewBox={`0 0 ${headerWidth} 20`} preserveAspectRatio="xMinYMin meet"
+    onPointerDown={(event) => { event.stopPropagation(); onSelect() }} onDoubleClick={(event) => event.stopPropagation()}>
+    {graphLabel && <text data-graph-label={rectangle.id} data-label={graphLabel} x="0" y="14" className="fill-slate-800 text-xs font-semibold">
+      <title>Automatic graph label (read-only)</title>{graphLabel}
+    </text>}
+    {minigameLabel && <text data-minigame-label={rectangle.id} data-label={minigameLabel} x={graphWidth} y="14" className="fill-purple-900 text-xs font-bold">
+      <title>Minigame identifier (read-only)</title>{minigameLabel}
+    </text>}
+    {crowned && <svg data-crown-badge={rectangle.id} aria-label="First node" x={graphWidth + minigameWidth + 2} y="2" width="16" height="16" viewBox="0 0 24 24"
       className="pointer-events-none fill-amber-400 stroke-amber-900" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
       <path d="m3 6 5 4 4-7 4 7 5-4-2 12H5L3 6Zm3 15h12" />
     </svg>}
@@ -161,15 +212,14 @@ function MinigameLabel({ rectangle, crowned, onSelect, onNumberChange }) {
 
 const textClass = 'box-border whitespace-pre-wrap break-words [overflow-wrap:anywhere] p-3 font-sans text-sm leading-5 text-slate-800'
 const initialView = { x: 0, y: 0, zoom: 1 }
-const buttonClass = 'flex h-10 w-10 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2'
+const buttonClass = 'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2'
 
 export default function Canvas() {
   const [tool, setTool] = useState('move')
-  const [rectangles, setRectangles] = useState([])
-  const [connections, setConnections] = useState([])
+  const { rectangles, connections, firstNodeId, setRectangles,
+    change: changeDocument, begin: beginHistory, commit: commitHistory, cancel: cancelHistory, travel: travelHistory, canUndo, canRedo } = useCanvasHistory()
   const [selectedId, setSelectedId] = useState(null)
   const [selectedConnectionId, setSelectedConnectionId] = useState(null)
-  const [firstNodeId, setFirstNodeId] = useState(null)
   const [editingConnectionId, setEditingConnectionId] = useState(null)
   const [editingId, setEditingId] = useState(null)
   const [editingCommentId, setEditingCommentId] = useState(null)
@@ -184,7 +234,47 @@ export default function Canvas() {
   const areaRef = useRef(null)
   const viewRef = useRef(initialView)
   const gestureRef = useRef(null)
+  // Monotonic IDs deliberately do not rewind with history.
   const nextIdRef = useRef(1)
+  const editingSessionRef = useRef(null)
+  const [actionError, setActionError] = useState(null)
+  const topologyKey = graphKey({ rectangles, connections, firstNodeId })
+  const graph = useMemo(() => analyzeGraphKey(topologyKey), [topologyKey])
+  const controls = connectionControls({ rectangles, connections, firstNodeId }, selectedConnectionId)
+
+  const endText = useCallback(() => {
+    if (editingSessionRef.current?.kind === 'text') {
+      editingSessionRef.current = null
+      commitHistory()
+    }
+    setEditingId(null)
+  }, [commitHistory])
+
+  function beginText(id) {
+    endText()
+    beginHistory()
+    editingSessionRef.current = { kind: 'text', id }
+    setEditingId(id)
+  }
+
+  useEffect(() => {
+    if (editingId === null) return
+    const outside = (event) => {
+      if (!event.target.closest('textarea[aria-label="Rectangle text"]')) endText()
+    }
+    document.addEventListener('pointerdown', outside, true)
+    return () => document.removeEventListener('pointerdown', outside, true)
+  }, [editingId, endText])
+
+  function runGraphAction(action) {
+    let error = null
+    changeDocument((document) => {
+      const result = action(document)
+      error = result.error
+      return result.document
+    })
+    setActionError(error)
+  }
 
   function selectRectangle(id) {
     setSelectedId(id)
@@ -192,19 +282,22 @@ export default function Canvas() {
   }
 
   const deleteConnection = useCallback((id) => {
-    setConnections((items) => items.filter((item) => item.id !== id))
+    changeDocument((document) => removeConnection(document, id))
     setSelectedConnectionId((current) => current === id ? null : current)
     setEditingConnectionId((current) => current === id ? null : current)
-  }, [])
+  }, [changeDocument])
 
   function selectConnection(event, id, fromLabel = false) {
-    if (event.button !== 0 || !event.isPrimary || gestureRef.current || (!fromLabel && tool !== 'move' && tool !== 'delete')) return
+    if (event.button !== 0 || !event.isPrimary || gestureRef.current || (!fromLabel && tool !== 'move' && tool !== 'delete' && tool !== 'text')) return
     event.stopPropagation()
     event.preventDefault()
-    setEditingId(null)
+    endText()
     setSelectedId(null)
     if (tool === 'delete') deleteConnection(id)
-    else setSelectedConnectionId(id)
+    else {
+      setSelectedConnectionId(id)
+      if (tool === 'text' && canEditConnectionLabel({ rectangles, connections }, id)) setEditingConnectionId(id)
+    }
   }
 
   const updateView = useCallback((next) => {
@@ -215,9 +308,7 @@ export default function Canvas() {
   const cancelGesture = useCallback(() => {
     const gesture = gestureRef.current
     gestureRef.current = null
-    if (gesture?.kind === 'move' || gesture?.kind === 'resize') {
-      setRectangles((items) => items.map((item) => item.id === gesture.original.id ? { ...item, x: gesture.original.x, y: gesture.original.y, width: gesture.original.width, height: gesture.original.height } : item))
-    }
+    if (gesture && gesture.kind !== 'pan') cancelHistory()
     if (gesture?.kind === 'pan') updateView(gesture.view)
     setPreview(null)
     setConnectionPreview(null)
@@ -225,18 +316,16 @@ export default function Canvas() {
     if (gesture?.area.hasPointerCapture(gesture.pointerId)) {
       gesture.area.releasePointerCapture(gesture.pointerId)
     }
-  }, [updateView])
+  }, [updateView, cancelHistory])
 
   const deleteRectangle = useCallback((id) => {
-    setRectangles((items) => items.filter((item) => item.id !== id))
-    setConnections((items) => items.filter((item) => item.sourceId !== id && item.targetId !== id))
+    changeDocument((document) => removeNode(document, id))
     setSelectedId((current) => current === id ? null : current)
     setSelectedConnectionId(null)
     setEditingConnectionId(null)
-    setFirstNodeId((current) => current === id ? null : current)
     setEditingId((current) => current === id ? null : current)
     setEditingCommentId((current) => current === id ? null : current)
-  }, [])
+  }, [changeDocument])
 
   const finishComment = useCallback((id) => {
     setEditingCommentId((current) => current === id ? null : current)
@@ -245,7 +334,11 @@ export default function Canvas() {
       const { comment: _comment, ...rest } = item
       return rest
     }))
-  }, [])
+    if (editingSessionRef.current?.kind === 'comment' && editingSessionRef.current.id === id) {
+      editingSessionRef.current = null
+      commitHistory()
+    }
+  }, [setRectangles, commitHistory])
 
   useEffect(() => {
     if (editingCommentId === null) return
@@ -259,20 +352,39 @@ export default function Canvas() {
 
   function editComment(rectangle) {
     cancelGesture()
-    setEditingId(null)
+    endText()
     selectRectangle(rectangle.id)
+    beginHistory()
+    editingSessionRef.current = { kind: 'comment', id: rectangle.id }
     setEditingCommentId(rectangle.id)
   }
+
+  const restoreHistory = useCallback((direction) => {
+    cancelGesture()
+    editingSessionRef.current = null
+    travelHistory(direction)
+    setEditingId(null)
+    setEditingCommentId(null)
+    setEditingConnectionId(null)
+    setSelectedId(null)
+    setSelectedConnectionId(null)
+    setActionError(null)
+  }, [cancelGesture, travelHistory])
 
   useEffect(() => {
     function handleKeyDown(event) {
       if (event.key === 'Escape') {
         cancelGesture()
-        setEditingId(null)
+        endText()
         if (editingCommentId !== null) finishComment(editingCommentId)
         return
       }
       if (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.closest('textarea, input, select'))) return
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'z') {
+        event.preventDefault()
+        restoreHistory(event.shiftKey ? 'redo' : 'undo')
+        return
+      }
       if ((event.key === 'Delete' || event.key === 'Backspace') && (selectedId !== null || selectedConnectionId !== null)) {
         event.preventDefault()
         cancelGesture()
@@ -282,7 +394,7 @@ export default function Canvas() {
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [cancelGesture, deleteRectangle, deleteConnection, selectedId, selectedConnectionId, editingCommentId, finishComment])
+  }, [cancelGesture, deleteRectangle, deleteConnection, selectedId, selectedConnectionId, editingCommentId, finishComment, endText, restoreHistory])
 
   useEffect(() => {
     if (editingId !== null) editorRef.current?.focus()
@@ -317,7 +429,7 @@ export default function Canvas() {
     const current = viewRef.current
     const start = worldPoint(point, current)
     const hit = hitRectangle(rectangles, start)
-    setEditingId(null)
+    endText()
     if (event.button === 0) {
       selectRectangle(hit?.id ?? null)
       if (tool === 'delete') {
@@ -325,11 +437,12 @@ export default function Canvas() {
         return
       }
       if (tool === 'text') {
-        if (hit) setEditingId(hit.id)
+        if (hit) beginText(hit.id)
         return
       }
     }
     const kind = event.button === 1 ? 'pan' : tool === 'rectangle' ? 'draw' : hit ? 'move' : 'pan'
+    if (kind !== 'pan') beginHistory()
     area.setPointerCapture(event.pointerId)
     gestureRef.current = { kind, area, pointerId: event.pointerId, point, start, view: current, original: hit }
     setDragging(kind)
@@ -351,7 +464,7 @@ export default function Canvas() {
       const resized = resizeRectangle(gesture.original, gesture.side, { x: end.x - gesture.start.x, y: end.y - gesture.start.y })
       setRectangles((items) => items.map((item) => item.id === resized.id ? { ...item, x: resized.x, y: resized.y, width: resized.width, height: resized.height } : item))
     } else if (gesture.kind === 'connect') {
-      setConnectionPreview({ sourceId: gesture.sourceId, end })
+      setConnectionPreview({ sourceId: gesture.sourceId, outcome: gesture.outcome, end })
     } else {
       setPreview(rectangleBetween(gesture.start, end))
     }
@@ -372,11 +485,12 @@ export default function Canvas() {
     }
     if (gesture.kind === 'connect') {
       const target = hitRectangle(rectangles, worldPoint(localPoint(event, gesture.area), gesture.view))
-      if (target && target.id !== gesture.sourceId) {
-        const connection = { id: nextIdRef.current++, sourceId: gesture.sourceId, targetId: target.id }
-        setConnections((items) => items.some((item) => item.sourceId === connection.sourceId && item.targetId === connection.targetId) ? items : [...items, connection])
+      if (target) {
+        const connection = { id: nextIdRef.current++, sourceId: gesture.sourceId, targetId: target.id, outcome: gesture.outcome }
+        runGraphAction((document) => connectNodes(document, connection))
       }
     }
+    if (gesture.kind !== 'pan') commitHistory()
     gestureRef.current = null
     setPreview(null)
     setConnectionPreview(null)
@@ -392,25 +506,27 @@ export default function Canvas() {
     event.stopPropagation()
     if (tool !== 'move' || event.button !== 0 || !event.isPrimary || gestureRef.current) return
     event.preventDefault()
-    setEditingId(null)
+    endText()
     const area = areaRef.current
+    beginHistory()
     area.setPointerCapture(event.pointerId)
     const start = worldPoint(localPoint(event, area), viewRef.current)
     gestureRef.current = { kind: 'resize', side, area, pointerId: event.pointerId, original: rectangle, start, view: viewRef.current }
     setDragging(side === 'left' || side === 'right' ? 'resize-horizontal' : 'resize-vertical')
   }
 
-  function startConnection(event, rectangle) {
+  function startConnection(event, rectangle, outcome) {
     event.stopPropagation()
     if (tool !== 'move' || event.button !== 0 || !event.isPrimary || gestureRef.current) return
     event.preventDefault()
-    setEditingId(null)
+    endText()
     selectRectangle(rectangle.id)
     const area = areaRef.current
+    beginHistory()
     area.setPointerCapture(event.pointerId)
     const end = worldPoint(localPoint(event, area), viewRef.current)
-    gestureRef.current = { kind: 'connect', area, pointerId: event.pointerId, sourceId: rectangle.id, view: viewRef.current }
-    setConnectionPreview({ sourceId: rectangle.id, end })
+    gestureRef.current = { kind: 'connect', area, pointerId: event.pointerId, sourceId: rectangle.id, outcome, view: viewRef.current }
+    setConnectionPreview({ sourceId: rectangle.id, outcome, end })
     setDragging('connect')
   }
 
@@ -421,51 +537,25 @@ export default function Canvas() {
     cancelGesture()
     setTool('text')
     selectRectangle(hit.id)
-    setEditingId(hit.id)
+    beginText(hit.id)
   }
 
   function toggleMinigame() {
     if (!selected || gestureRef.current) return
-    setRectangles((items) => {
-      const current = items.find((item) => item.id === selectedId)
-      if (!current) return items
-      const used = new Set(items.filter((item) => item.isMinigame).map((item) => String(item.minigameNumber)))
-      let number = 1
-      while (used.has(String(number))) number++
-      return items.map((item) => item.id === selectedId
-        ? { ...item, isMinigame: !current.isMinigame, minigameNumber: current.isMinigame ? null : number }
-        : item)
-    })
-  }
-
-  function changeMinigameNumber(id, value) {
-    const match = /^(\d+)([a-z]*)$/i.exec(value.trim())
-    if (!match) return
-    const number = Number(match[1])
-    if (!Number.isSafeInteger(number) || number < 1) return
-    const name = `${number}${match[2].toLowerCase()}`
-    setRectangles((items) => {
-      if (items.some((item) => item.id !== id && item.isMinigame && String(item.minigameNumber) === name)) return items
-      return items.map((item) => item.id === id && item.isMinigame ? { ...item, minigameNumber: name } : item)
-    })
+    runGraphAction((document) => toggleMinigameNode(document, selectedId))
   }
 
   function editConnectionLabel(event, id) {
     event.stopPropagation()
-    if (tool !== 'move' || gestureRef.current) return
-    setEditingId(null)
+    if ((tool !== 'move' && tool !== 'text') || gestureRef.current || !canEditConnectionLabel({ rectangles, connections }, id)) return
+    endText()
     setSelectedId(null)
     setSelectedConnectionId(id)
     setEditingConnectionId(id)
   }
 
   function saveConnectionLabel(id, value) {
-    const label = value.trim()
-    setConnections((items) => items.map((item) => {
-      if (item.id !== id) return item
-      const { label: _label, ...rest } = item
-      return label ? { ...rest, label } : rest
-    }))
+    runGraphAction((document) => setConnectionLabel(document, id, value))
     setEditingConnectionId(null)
   }
 
@@ -503,7 +593,11 @@ export default function Canvas() {
 
   return (
     <section className="relative w-full overflow-hidden rounded-lg border border-slate-300 bg-white">
-      <div role="toolbar" aria-label="Drawing tools" className="absolute left-1/2 top-4 z-10 flex -translate-x-1/2 items-center gap-1 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg shadow-slate-900/10">
+      <div role="toolbar" aria-label="Drawing tools" className="absolute left-1/2 top-4 z-30 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center overflow-x-auto gap-1 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg shadow-slate-900/10">
+        <button type="button" aria-label="Undo" title="Undo (Ctrl/Cmd+Z)" disabled={!canUndo}
+          onClick={() => restoreHistory('undo')} className={`${buttonClass} text-xl text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40`}>↶</button>
+        <button type="button" aria-label="Redo" title="Redo (Ctrl/Cmd+Shift+Z)" disabled={!canRedo}
+          onClick={() => restoreHistory('redo')} className={`${buttonClass} text-xl text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40`}>↷</button>
         {[
           { id: 'move', label: 'Move', icon: (
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5">
@@ -519,14 +613,14 @@ export default function Canvas() {
           { id: 'text', label: 'Text', icon: 'T' },
         ].map((item) => (
           <button key={item.id} type="button" aria-label={item.label} title={item.label} aria-pressed={tool === item.id}
-            onClick={() => { cancelGesture(); setEditingId(null); setTool(item.id) }}
+            onClick={() => { cancelGesture(); endText(); setTool(item.id) }}
             className={`${buttonClass} text-xl ${tool === item.id ? 'bg-blue-100 text-blue-700' : 'text-slate-600 hover:bg-slate-100'}`}>
             <span aria-hidden="true">{item.icon}</span>
           </button>
         ))}
         <button type="button" aria-label="Set as first node" title="Set as first node" disabled={!selected}
           aria-pressed={selectedId !== null && firstNodeId === selectedId}
-          onClick={() => setFirstNodeId((current) => current === selectedId ? null : selectedId)}
+          onClick={() => runGraphAction((document) => toggleFirstNode(document, selectedId))}
           className={`${buttonClass} ${selectedId !== null && firstNodeId === selectedId ? 'bg-amber-100 text-amber-800' : 'text-slate-600 hover:bg-slate-100'} disabled:cursor-not-allowed disabled:opacity-40`}><CrownIcon /></button>
         <button type="button" aria-label="Toggle minigame" title="Toggle minigame" disabled={!selected} aria-pressed={!!selected?.isMinigame}
           onClick={toggleMinigame} className={`${buttonClass} ${selected?.isMinigame ? 'bg-indigo-100 text-indigo-700' : 'text-slate-600 hover:bg-slate-100'} disabled:cursor-not-allowed disabled:opacity-40`}>
@@ -564,52 +658,41 @@ export default function Canvas() {
             const source = rectangles.find((item) => item.id === connection.sourceId)
             const target = rectangles.find((item) => item.id === connection.targetId)
             if (!source || !target) return null
-            const { start, end } = connectionPoints(source, target)
+            const { start, end } = connectionGeometry(source, target, connection)
             const coordinates = { x1: start.x * view.zoom + view.x, y1: start.y * view.zoom + view.y, x2: end.x * view.zoom + view.x, y2: end.y * view.zoom + view.y }
             const isSelected = selectedConnectionId === connection.id
             return <g key={connection.id}>
-              <line data-connection-id={connection.id} data-selected={isSelected} {...coordinates}
+              <line data-connection-id={connection.id} data-source-id={connection.sourceId} data-target-id={connection.targetId} data-outcome={connection.outcome ?? ''} data-selected={isSelected} {...coordinates}
                 className={isSelected ? 'stroke-blue-600' : 'stroke-slate-500'} strokeWidth={isSelected ? 3 : 2}
                 markerEnd={`url(#${isSelected ? `${markerId}-selected` : markerId})`} />
               <line data-connection-hit={connection.id} {...coordinates} stroke="transparent" strokeWidth="18"
                 className={tool === 'move' || tool === 'delete' ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'}
                 onPointerDown={(event) => selectConnection(event, connection.id)}
                 onDoubleClick={(event) => editConnectionLabel(event, connection.id)} />
-              {(connection.label || editingConnectionId === connection.id) && (
-                <g transform={`translate(${(start.x + end.x) / 2 * view.zoom + view.x} ${(start.y + end.y) / 2 * view.zoom + view.y}) scale(${view.zoom})`}>
-                  <foreignObject data-connection-label={connection.id} x="-90" y="-32" width="180" height="28" className="pointer-events-auto"
-                    onPointerDown={(event) => { if (editingConnectionId !== connection.id) selectConnection(event, connection.id, true); event.stopPropagation() }}
-                    onDoubleClick={(event) => editConnectionLabel(event, connection.id)}>
-                    {editingConnectionId === connection.id ? <InlineEditor initialValue={connection.label ?? ''} label="Connection label" maxLength={80}
-                      onCommit={(value) => saveConnectionLabel(connection.id, value)} onCancel={() => setEditingConnectionId(null)} /> :
-                      <div className="flex h-full items-center justify-center">
-                        <button type="button" title={connection.label} className="max-w-full truncate rounded border border-slate-200 bg-white/95 px-2 py-1 text-xs leading-4 text-slate-600">{connection.label}</button>
-                      </div>}
-                  </foreignObject>
-                </g>
-              )}
+
             </g>
           })}
           {connectionPreview && (() => {
             const source = rectangles.find((item) => item.id === connectionPreview.sourceId)
             if (!source) return null
-            return <line x1={(source.x + source.width) * view.zoom + view.x} y1={(source.y + source.height / 2) * view.zoom + view.y} x2={connectionPreview.end.x * view.zoom + view.x} y2={connectionPreview.end.y * view.zoom + view.y} className="stroke-slate-500" strokeWidth="2" strokeDasharray="6 4" markerEnd={`url(#${markerId})`} />
+            const start = outputAnchor(source, connectionPreview.outcome)
+            return <line x1={start.x * view.zoom + view.x} y1={start.y * view.zoom + view.y} x2={connectionPreview.end.x * view.zoom + view.x} y2={connectionPreview.end.y * view.zoom + view.y} className="stroke-slate-500" strokeWidth="2" strokeDasharray="6 4" markerEnd={`url(#${markerId})`} />
           })()}
         </svg>
         {rectangles.map((rectangle) => (
-          <div key={rectangle.id} data-rectangle-id={rectangle.id} data-first-node={firstNodeId === rectangle.id} data-minigame={!!rectangle.isMinigame} className={`absolute ${firstNodeId === rectangle.id ? 'bg-amber-200' : rectangle.isMinigame ? 'bg-purple-200' : 'bg-blue-500/10'} ${selectedId === rectangle.id ? 'ring-2 ring-blue-400 ring-offset-2' : ''}`} style={rectangleStyle(rectangle)}>
-            <div className="pointer-events-none absolute inset-0 border-2 border-blue-600" />
+          <div key={rectangle.id} data-rectangle-id={rectangle.id} data-first-node={firstNodeId === rectangle.id} data-minigame={!!rectangle.isMinigame} data-graph-status={graph.nodeStates.get(rectangle.id)?.status} data-cycle={graph.nodeStates.get(rectangle.id)?.cycle} className={`absolute ${graph.nodeStates.get(rectangle.id)?.cycle ? 'outline outline-2 outline-offset-4 outline-red-500' : ''} ${firstNodeId === rectangle.id ? 'bg-amber-200' : rectangle.isMinigame ? 'bg-purple-200' : 'bg-blue-500/10'} ${selectedId === rectangle.id ? 'ring-2 ring-blue-400 ring-offset-2' : ''}`} style={rectangleStyle(rectangle)}>
+            <div className={`pointer-events-none absolute inset-0 border-2 ${graph.nodeStates.get(rectangle.id)?.cycle ? 'border-red-600' : rectangle.isMinigame && !graph.nodeStates.get(rectangle.id)?.complete ? 'border-dashed border-amber-600' : 'border-blue-600'}`} />
             {/* SVG scales the text/editor with the world while keeping its font and padding consistent. */}
             <svg className="h-full w-full overflow-visible" viewBox={`0 0 ${rectangle.width} ${rectangle.height}`}>
               <foreignObject x="2" y="2" width={Math.max(1, rectangle.width - 4)} height={Math.max(1, rectangle.height - 4)}>
                 {editingId === rectangle.id ? (
                   <textarea ref={editorRef} aria-label="Rectangle text" value={rectangle.text ?? ''}
                     onChange={(event) => { const text = event.target.value; setRectangles((items) => items.map((item) => item.id === rectangle.id ? { ...item, text } : item)) }}
-                    onBlur={() => setEditingId(null)}
+                    onBlur={() => endText()}
                     onPointerDown={(event) => event.stopPropagation()}
                     onDoubleClick={(event) => event.stopPropagation()}
-                    className={`${textClass} ${firstNodeId === rectangle.id || rectangle.isMinigame ? 'pt-9' : ''} block h-full w-full resize-none cursor-text select-text border-0 bg-transparent outline-none`} />
-                ) : <div className={`${textClass} ${firstNodeId === rectangle.id || rectangle.isMinigame ? 'pt-9' : ''} pointer-events-none h-full overflow-hidden`}>{rectangle.text}</div>}
+                    className={`${textClass} ${nodeHasHeader(rectangle, graph.nodeStates.get(rectangle.id), firstNodeId === rectangle.id) ? 'pt-9' : ''} block h-full w-full resize-none cursor-text select-text border-0 bg-transparent outline-none`} />
+                ) : <div className={`${textClass} ${nodeHasHeader(rectangle, graph.nodeStates.get(rectangle.id), firstNodeId === rectangle.id) ? 'pt-9' : ''} pointer-events-none h-full overflow-hidden`}>{rectangle.text}</div>}
               </foreignObject>
             {(rectangle.comment || editingCommentId === rectangle.id) && (
               <RectangleComment rectangle={rectangle} editing={editingCommentId === rectangle.id}
@@ -617,14 +700,12 @@ export default function Canvas() {
                 onChange={(comment) => setRectangles((items) => items.map((item) => item.id === rectangle.id ? { ...item, comment } : item))}
                 onFinish={() => finishComment(rectangle.id)} />
             )}
-              {rectangle.isMinigame && <MinigameLabel rectangle={rectangle} crowned={firstNodeId === rectangle.id}
-                onSelect={() => { setEditingId(null); selectRectangle(rectangle.id) }} onNumberChange={(value) => changeMinigameNumber(rectangle.id, value)} />}
-              {firstNodeId === rectangle.id && !rectangle.isMinigame && (
-                <svg data-crown-badge={rectangle.id} aria-label="First node" x={Math.min(12, rectangle.width / 4)} y={Math.min(12, rectangle.height / 4)}
-                  width={Math.min(16, rectangle.width / 3, rectangle.height / 3)} height={Math.min(16, rectangle.width / 3, rectangle.height / 3)}
-                  viewBox="0 0 24 24" className="pointer-events-none fill-amber-400 stroke-amber-900" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="m3 6 5 4 4-7 4 7 5-4-2 12H5L3 6Zm3 15h12" />
-                </svg>
+              <NodeHeader rectangle={rectangle} state={graph.nodeStates.get(rectangle.id)} crowned={firstNodeId === rectangle.id}
+                onSelect={() => { endText(); selectRectangle(rectangle.id) }} />
+              {rectangle.isMinigame && !graph.nodeStates.get(rectangle.id)?.complete && (
+                <foreignObject x="0" y={rectangle.height + 12} width={Math.max(80, rectangle.width)} height="36" className="pointer-events-none">
+                  <div className="rounded bg-amber-50 px-2 py-1 text-xs leading-4 text-amber-800">Incomplete Win/Lose outputs</div>
+                </foreignObject>
               )}
             </svg>
             {selectedId === rectangle.id && tool === 'move' && resizeHandles.map(({ side, className }) => (
@@ -635,15 +716,76 @@ export default function Canvas() {
                 <span aria-hidden="true" className="h-2.5 w-2.5 rounded-sm border border-blue-600 bg-white shadow-sm" />
               </button>
             ))}
-            <button type="button" aria-label={`Connect rectangle ${rectangle.id}`} title="Drag to connect" disabled={tool !== 'move'}
-              onPointerDown={(event) => startConnection(event, rectangle)}
-              onDoubleClick={(event) => event.stopPropagation()}
-              className="absolute left-full top-1/2 z-10 ml-4 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full border border-blue-300 bg-white text-xl text-blue-600 shadow-sm enabled:cursor-crosshair disabled:pointer-events-none disabled:opacity-40">→</button>
+            <div className="absolute left-full top-1/2 z-10 ml-4 flex -translate-y-1/2 flex-col gap-2">
+              {graph.nodeStates.get(rectangle.id)?.outputs.map((output) => (
+                <button key={output.outcome ?? 'normal'} type="button" data-output={output.outcome ?? 'normal'}
+                  aria-label={output.outcome ? `Connect ${output.label} from rectangle ${rectangle.id}` : `Connect rectangle ${rectangle.id}`}
+                  title={`Drag to connect${output.outcome ? ` ${output.label}` : ''}`} disabled={tool !== 'move'}
+                  onPointerDown={(event) => startConnection(event, rectangle, output.outcome)}
+                  onDoubleClick={(event) => event.stopPropagation()}
+                  className={`flex h-8 items-center justify-center rounded-full border bg-white shadow-sm enabled:cursor-crosshair disabled:pointer-events-none disabled:opacity-40 ${output.outcome ? 'w-16 text-xs font-semibold' : 'w-8 text-xl'} ${output.outcome === 'win' ? 'border-emerald-300 text-emerald-700' : output.outcome === 'lose' ? 'border-rose-300 text-rose-700' : 'border-blue-300 text-blue-600'}`}>{output.label}</button>
+              ))}
+            </div>
           </div>
         ))}
         {preview && <div className="pointer-events-none absolute border-2 border-dashed border-blue-600 bg-blue-500/10" style={rectangleStyle(preview)} />}
+        <svg aria-label="Connection labels" className="pointer-events-none absolute inset-0 z-20 h-full w-full overflow-visible">
+          {[...connections].sort((a, b) => Number(a.id === editingConnectionId) - Number(b.id === editingConnectionId)).map((connection) => {
+            const source = rectangles.find((item) => item.id === connection.sourceId)
+            const target = rectangles.find((item) => item.id === connection.targetId)
+            if (!source || !target) return null
+            const { start, end, labelPoint } = connectionGeometry(source, target, connection)
+            const presentation = connectionPresentation(connection, source)
+            return <g key={connection.id}>
+              {tool === 'text' && <line data-connection-text-hit={connection.id}
+                x1={start.x * view.zoom + view.x} y1={start.y * view.zoom + view.y}
+                x2={end.x * view.zoom + view.x} y2={end.y * view.zoom + view.y}
+                stroke="transparent" strokeWidth="18" className="pointer-events-auto cursor-text"
+                onPointerDown={(event) => selectConnection(event, connection.id)}
+                onDoubleClick={(event) => editConnectionLabel(event, connection.id)} />}
+              {(presentation.label || editingConnectionId === connection.id) && (
+                <g transform={`translate(${labelPoint.x * view.zoom + view.x} ${labelPoint.y * view.zoom + view.y}) scale(${view.zoom})`}>
+                  <foreignObject data-connection-label={connection.id} x="-90" y="-14" width="180" height="28" className={editingConnectionId === connection.id ? 'pointer-events-auto' : 'pointer-events-none'}
+                    onPointerDown={(event) => { if (editingConnectionId !== connection.id) selectConnection(event, connection.id, true); event.stopPropagation() }}
+                    onDoubleClick={(event) => editConnectionLabel(event, connection.id)}>
+                    {editingConnectionId === connection.id ? <InlineEditor initialValue={connection.label ?? ''} label="Connection label" maxLength={80} centered
+                      onCommit={(value) => saveConnectionLabel(connection.id, value)} onCancel={() => setEditingConnectionId(null)} /> :
+                      <div className="flex h-full items-center justify-center">
+                        <button type="button" title={presentation.editable ? presentation.label : `${presentation.label} (fixed outcome)`} className={`pointer-events-auto max-w-full truncate rounded border bg-white/95 px-2 py-1 text-xs leading-4 ${presentation.invalid ? 'border-amber-300 text-amber-800' : 'border-slate-200 text-slate-600'}`}>{presentation.label}</button>
+                      </div>}
+                  </foreignObject>
+                </g>
+              )}
+            </g>
+          })}
+        </svg>
       </div>
-      {selected && <div ref={measureRef} aria-hidden="true" className={`${textClass} ${firstNodeId === selected.id || selected.isMinigame ? 'pt-9' : ''} pointer-events-none invisible absolute left-0 top-0`} style={{ width: Math.max(1, selected.width - 4) }}>{(selected.text ?? '') + '\u200b'}</div>}
+      <aside aria-label="Graph numbering status" className="absolute left-4 top-24 z-30 max-w-72 rounded-lg border border-slate-200 bg-white/95 p-3 text-xs text-slate-600 shadow-sm">
+        <p role={graph.diagnostics.length ? 'alert' : 'status'}>{graph.message}</p>
+        {graph.warnings.length > 0 && <details className="mt-2 text-amber-800">
+          <summary className="cursor-pointer">{graph.warnings.length} incomplete minigame{graph.warnings.length === 1 ? '' : 's'}</summary>
+          <ul className="mt-2 max-h-32 space-y-2 overflow-auto">{graph.warnings.map((warning) => <li key={warning.nodeId}>{warning.message}</li>)}</ul>
+        </details>}
+        {actionError && <p role="alert" className="mt-2 text-red-700">{actionError}</p>}
+      </aside>
+      {controls && <aside aria-label="Connection controls" className="absolute bottom-4 left-4 z-30 max-w-80 rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-600 shadow-lg">
+        <p className="font-semibold">Connection from node {controls.sourceId}</p>
+        <p className="mt-1">{controls.orderText}</p>
+        {controls.isMinigame || controls.outcome ? <div className="mt-2">
+          <p>{controls.isMinigame ? 'Assign an outcome. Win/Lose labels are fixed.' : 'Stored outcome (inactive on a normal node).'}</p>
+          <div className="mt-2 flex gap-1">{controls.options.map((option) => (
+            <button key={option.value ?? 'unassigned'} type="button" aria-label={`Assign ${option.label}`} disabled={option.disabled} aria-pressed={controls.outcome === option.value}
+              onClick={() => runGraphAction((document) => assignOutcome(document, selectedConnectionId, option.value))}
+              className={`rounded border px-2 py-1 disabled:cursor-not-allowed disabled:opacity-40 ${controls.outcome === option.value ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-200 hover:bg-slate-50'}`}>{option.label}</button>
+          ))}</div>
+        </div> : null}
+        {!controls.isMinigame && <div className="mt-2 flex gap-2">
+          <button type="button" aria-label="Earlier branch" disabled={!controls.canEarlier} onClick={() => runGraphAction((document) => reorderConnection(document, selectedConnectionId, -1))} className="rounded border border-slate-200 px-2 py-1 hover:bg-slate-50 disabled:opacity-40">Earlier</button>
+          <button type="button" aria-label="Later branch" disabled={!controls.canLater} onClick={() => runGraphAction((document) => reorderConnection(document, selectedConnectionId, 1))} className="rounded border border-slate-200 px-2 py-1 hover:bg-slate-50 disabled:opacity-40">Later</button>
+        </div>}
+        {controls.isMinigame && controls.storedLabel && <p className="mt-2">Original label preserved: {controls.storedLabel}</p>}
+      </aside>}
+      {selected && <div ref={measureRef} aria-hidden="true" className={`${textClass} ${nodeHasHeader(selected, graph.nodeStates.get(selected.id), firstNodeId === selected.id) ? 'pt-9' : ''} pointer-events-none invisible absolute left-0 top-0`} style={{ width: Math.max(1, selected.width - 4) }}>{(selected.text ?? '') + '\u200b'}</div>}
       <div role="group" aria-label="Canvas zoom" className="absolute bottom-4 right-4 flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-lg shadow-slate-900/10">
         <button type="button" aria-label="Zoom out" title="Zoom out" onClick={() => zoomFromCenter(1 / 1.2)} className={`${buttonClass} text-slate-600 hover:bg-slate-100`}>−</button>
         <span className="min-w-14 text-center text-xs tabular-nums text-slate-600">{Number((view.zoom * 100).toFixed(2))}%</span>

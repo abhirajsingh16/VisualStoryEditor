@@ -265,6 +265,7 @@ export default function Canvas() {
   const nextIdRef = useRef(1)
   const editingSessionRef = useRef(null)
   const [actionError, setActionError] = useState(null)
+  const [showInstructions, setShowInstructions] = useState(false)
   const topologyKey = graphKey({ rectangles, connections, firstNodeId })
   const fileInputRef = useRef(null)
   const handleImportFile = async (event) => {
@@ -848,6 +849,10 @@ export default function Canvas() {
           })}
         </svg>
       </div>
+      <button type="button" onClick={() => setShowInstructions(true)}
+        className="absolute left-4 top-4 z-30 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+        Instructions
+      </button>
       <aside aria-label="Graph numbering status" className="absolute left-4 top-24 z-30 max-w-72 rounded-lg border border-slate-200 bg-white/95 p-3 text-xs text-slate-600 shadow-sm">
         <p role={graph.diagnostics.length ? 'alert' : 'status'}>{graph.message}</p>
         {graph.warnings.length > 0 && <details className="mt-2 text-amber-800">
@@ -863,6 +868,54 @@ export default function Canvas() {
         <button type="button" aria-label="Zoom in" title="Zoom in" onClick={() => zoomFromCenter(1.2)} className={`${buttonClass} text-slate-600 hover:bg-slate-100`}>+</button>
         <button type="button" onClick={fitAll} className="h-10 rounded-lg px-3 text-xs font-medium text-slate-600 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">Fit all</button>
       </div>
+      {showInstructions && (
+        <div role="dialog" aria-modal="true" aria-label="Instructions"
+          onClick={() => setShowInstructions(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4">
+          <div onClick={(event) => event.stopPropagation()}
+            className="max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-700 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h2 className="text-lg font-semibold text-slate-900">Instructions</h2>
+              <button type="button" aria-label="Close instructions" onClick={() => setShowInstructions(false)}
+                className="rounded-lg px-2.5 py-1 text-sm font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-700">Close</button>
+            </div>
+            <div className="mt-4 space-y-5 text-sm leading-relaxed text-slate-600">
+              <section>
+                <h3 className="font-semibold uppercase tracking-wide text-slate-800">Instructions</h3>
+                <ul className="mt-2 list-disc space-y-1.5 pl-5">
+                  <li><strong>Scene Structure:</strong> Each rectangle represents a single scene. Connect scenes using arrows to define a story flow.</li>
+                  <li><strong>Connecting Arrows (Palm Tool):</strong> Select the palm (Move) tool in order to connect arrows between scenes.</li>
+                  <li><strong>Crown Node:</strong> The first scene of the story must be designated as the crown node by selecting the node and clicking on the crown button.</li>
+                  <li><strong>Adding Text (T):</strong> Select the T button and then click on any node to edit or add text to a scene. Double clicking a scene also works.</li>
+                  <li><strong>Comments (#):</strong> Select the # button to add comments to any scene.</li>
+                  <li><strong>Branching:</strong> Whenever a non minigame scene is branched you need to add text to each arrow which represents the choice.</li>
+                </ul>
+              </section>
+              <section>
+                <h3 className="font-semibold uppercase tracking-wide text-slate-800">Importing JSON</h3>
+                <ul className="mt-2 list-disc space-y-1.5 pl-5">
+                  <li>
+                    You can try importing some json files from this link:{' '}
+                    <a href="https://drive.google.com/drive/folders/1zL_4-eDZRRh-DrkhkqyLOKGqs5kwht8x" target="_blank" rel="noreferrer"
+                      className="break-all text-blue-600 underline hover:text-blue-700">
+                      https://drive.google.com/drive/folders/1zL_4-eDZRRh-DrkhkqyLOKGqs5kwht8x
+                    </a>
+                  </li>
+                  <li>You can import any JSON file into the website to view it visually.</li>
+                  <li>If the file was exported using layout each node&apos;s/scene&apos;s position and size will be restored. Or else only the connections will be visible and the positioning will be a bit off.</li>
+                </ul>
+              </section>
+              <section>
+                <h3 className="font-semibold uppercase tracking-wide text-slate-800">Exporting JSON</h3>
+                <ul className="mt-2 list-disc space-y-1.5 pl-5">
+                  <li><strong>Export JSON:</strong> Button only exports the story/scene data for backend processing.</li>
+                  <li><strong>Export w/Layout:</strong> Will export the story/scene data along with positioning of each node as an optional property called <code className="rounded bg-slate-100 px-1 py-0.5 text-slate-800">editor</code>.</li>
+                </ul>
+              </section>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   )
 }

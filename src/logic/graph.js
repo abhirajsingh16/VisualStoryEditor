@@ -96,7 +96,8 @@ function sameAssignments(left, right) {
 
 export function analyzeGraph({ rectangles, connections, firstNodeId }) {
   const nodes = new Map(rectangles.map((node) => [node.id, node]))
-  const outgoing = new Map(rectangles.map((node) => [node.id, connections.filter((edge) => edge.sourceId === node.id)]))
+  const outgoing = new Map(rectangles.map((node) => [node.id, []]))
+  for (const edge of connections) outgoing.get(edge.sourceId)?.push(edge)
   const validation = new Map(rectangles.map((node) => [node.id, validateMinigame(node, outgoing.get(node.id))]))
   const labels = new Map()
   const levels = new Map()

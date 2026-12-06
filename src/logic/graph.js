@@ -92,10 +92,6 @@ function cycleMembers(ids, successors) {
   return cycles
 }
 
-function sameAssignments(left, right) {
-  return left.size === right.size && [...left].every(([id, branch]) => right.get(id) === branch)
-}
-
 export function analyzeGraph({ rectangles, connections, firstNodeId }) {
   const nodes = new Map(rectangles.map((node) => [node.id, node]))
   const outgoing = new Map(rectangles.map((node) => [node.id, []]))
@@ -148,13 +144,13 @@ export function analyzeGraph({ rectangles, connections, firstNodeId }) {
   })
   if (cycleNodes.size) {
     diagnostics.push({ code: 'cycle', nodeIds: [...cycleNodes] })
-    return fail('cycle', 'Numbering unavailable: the reachable graph contains a cycle. Remove a loop connection to restore numbering; cycle nodes are highlighted in red.')
+    return fail('cycle', 'Numbering paused: there is a loop in your story (highlighted in red). Remove one of the loop arrows so the story flows forward.')
   }
   const invalidMinigames = [...reachable].filter((id) => validation.get(id).invalid)
   const dangling = connections.filter((edge) => reachable.has(edge.sourceId) && !nodes.has(edge.targetId))
   if (invalidMinigames.length || dangling.length) {
     diagnostics.push({ code: 'invalid-connections', nodeIds: invalidMinigames, connectionIds: dangling.map((edge) => edge.id) })
-    return fail('invalid-connections', 'Numbering unavailable: assign distinct Win/Lose outcomes to the highlighted minigame connections, or resolve invalid connection targets. Existing connections have been preserved.')
+    return fail('invalid-connections', 'Numbering paused: a minigame needs both a Win and a Lose arrow, and every arrow must point to a valid node.')
   }
 
   const parents = new Map([...reachable].map((id) => [id, []]))
@@ -201,11 +197,14 @@ export function analyzeGraph({ rectangles, connections, firstNodeId }) {
       for (const split of closing.get(id) ?? []) active.delete(split)
       return active
     })
-    if (candidates.some((candidate) => !sameAssignments(candidate, candidates[0]))) {
-      diagnostics.push({ code: 'ambiguous', nodeIds: [id], assignments: candidates.map((candidate) => [...candidate]) })
-      return fail('ambiguous', 'Numbering unavailable: conflicting branch assignments meet before their required merge. Resolve the cross-connections; no branch assignment was guessed.')
+    const active = new Map()
+    if (candidates.length > 0) {
+      for (const [split, branch] of candidates[0]) {
+        if (candidates.every((candidate) => candidate.get(split) === branch)) {
+          active.set(split, branch)
+        }
+      }
     }
-    const active = candidates[0] ?? new Map()
     assignments.set(id, active)
     const suffix = [...active].sort(([a], [b]) => rank.get(a) - rank.get(b)).map(([, branch]) => branchLetters(branch)).join('')
     labels.set(id, `${levels.get(id)}${suffix}`)
@@ -214,7 +213,7 @@ export function analyzeGraph({ rectangles, connections, firstNodeId }) {
   for (const [id, label] of labels) {
     if (owners.has(label)) {
       diagnostics.push({ code: 'duplicate-label', label, nodeIds: [owners.get(label), id] })
-      return fail('duplicate-label', `Numbering unavailable: multiple nodes generated label ${label}. Resolve the ambiguous branch structure.`)
+      return fail('duplicate-label', `Numbering paused: two different nodes ended up with the same label (${label}). Separate or duplicate the shared branch to fix numbering.`)
     }
     owners.set(label, id)
   }
@@ -227,8 +226,12 @@ export function analyzeGraph({ rectangles, connections, firstNodeId }) {
   return result
 }
 
-export function connectionPresentation(connection, source) {
-  if (!source?.isMinigame) return { label: connection.label ?? '', editable: true, invalid: false }
+export function connectionPresentation(connection, source, requiresLabel = false) {
+  if (!source?.isMinigame) {
+    const label = typeof connection.label === 'string' ? connection.label.trim() : ''
+    if (requiresLabel && !label) return { label: 'Add choice text', editable: true, invalid: true }
+    return { label: connection.label ?? '', editable: true, invalid: false }
+  }
   return { label: outcomeLabels[connection.outcome] ?? 'Assign outcome', editable: false, invalid: !isOutcome(connection.outcome) }
 }
 

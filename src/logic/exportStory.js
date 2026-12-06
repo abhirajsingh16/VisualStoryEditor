@@ -36,7 +36,7 @@ function optionalUrl(value) {
 }
 
 // Consume the canvas's existing analysis; do not calculate another numbering scheme.
-export function buildStoryExport(canvas, graph) {
+export function buildStoryExport(canvas, graph, { includeLayout = false } = {}) {
   const { rectangles, connections, firstNodeId } = canvas
   const nodes = new Map(rectangles.map((node) => [node.id, node]))
   if (firstNodeId == null || !nodes.has(firstNodeId)) {
@@ -105,13 +105,18 @@ export function buildStoryExport(canvas, graph) {
       : storedConnections
     const nextID = []
     const choice = []
+    const requiresChoiceText = !node.isMinigame && orderedConnections.length > 1
     for (const edge of orderedConnections) {
       if (!exportIds.has(edge.targetId)) {
         throw new Error(`Arrow "${visibleArrowLabel(edge, nodes, graph, firstNodeId)}" points outside the numbered story. Fix the connection before exporting.`)
       }
       nextID.push(exportIds.get(edge.targetId))
       if (!node.isMinigame && orderedConnections.length > 1) {
-        choice.push(typeof edge.label === 'string' && edge.label.trim() ? edge.label : '')
+        const labelText = typeof edge.label === 'string' ? edge.label.trim() : ''
+        if (requiresChoiceText && !labelText) {
+          throw new Error(`Arrow "${visibleArrowLabel(edge, nodes, graph, firstNodeId)}" must have text because "${visibleNodeLabel(node, graph, firstNodeId)}" has multiple next connections.`)
+        }
+        choice.push(labelText)
       }
     }
     return {
@@ -123,6 +128,7 @@ export function buildStoryExport(canvas, graph) {
       levelEnd: isLevelEnd(storedConnections),
       choice,
       characters: [null],
+      ...(includeLayout ? { editor: { x: node.x, y: node.y, width: node.width, height: node.height } } : {}),
     }
   })
   return { exportedNodes, unreachableCount: rectangles.length - reachableNodes.length }
@@ -147,9 +153,9 @@ export function downloadStoryJson(exportedNodes) {
   }
 }
 
-export function exportStory(canvas, graph) {
+export function exportStory(canvas, graph, options = {}) {
   try {
-    const { exportedNodes, unreachableCount } = buildStoryExport(canvas, graph)
+    const { exportedNodes, unreachableCount } = buildStoryExport(canvas, graph, options)
     if (unreachableCount > 0 && !window.confirm(
       `${unreachableCount} node${unreachableCount === 1 ? ' is' : 's are'} unreachable from the crown. Exclude ${unreachableCount === 1 ? 'it' : 'them'} and download story.json?`,
     )) {
@@ -160,4 +166,109 @@ export function exportStory(canvas, graph) {
   } catch (error) {
     return { error: `Could not export story.json: ${error instanceof Error ? error.message : 'An unexpected error occurred.'}`, cancelled: false }
   }
+}
+
+export function importStoryJson(rawText) {
+  let data
+  try {
+    data = JSON.parse(rawText)
+  } catch {
+    throw new Error('Invalid JSON file.')
+  }
+  if (!Array.isArray(data) || data.length === 0) {
+    throw new Error('Story JSON must be a non-empty array of nodes.')
+  }
+
+  const timestamp = Date.now()
+  const storyIdToId = new Map()
+  const itemById = new Map()
+
+  data.forEach((item, index) => {
+    if (!item || typeof item.storyID !== 'string' || !item.storyID.trim()) {
+      throw new Error(`Node at index ${index} is missing a valid storyID.`)
+    }
+    const id = `import-${timestamp}-${index}`
+    storyIdToId.set(item.storyID, id)
+    itemById.set(id, item)
+  })
+
+  const firstNodeId = storyIdToId.get(data[0].storyID)
+
+  // BFS from firstNodeId to assign column (level) for auto-layout.
+  const levels = new Map([[firstNodeId, 0]])
+  const queue = [firstNodeId]
+  for (let i = 0; i < queue.length; i++) {
+    const currentId = queue[i]
+    const currentItem = itemById.get(currentId)
+    const nextIds = Array.isArray(currentItem.nextID) ? currentItem.nextID : []
+    for (const targetStoryId of nextIds) {
+      const targetId = storyIdToId.get(targetStoryId)
+      if (!targetId) continue
+      if (!levels.has(targetId)) {
+        levels.set(targetId, levels.get(currentId) + 1)
+        queue.push(targetId)
+      }
+    }
+  }
+
+  // Group nodes by level (unreachable nodes go to the last column).
+  const maxLevel = Math.max(0, ...levels.values())
+  const columns = new Map()
+  for (const [id] of itemById) {
+    const level = levels.get(id) ?? maxLevel + 1
+    if (!columns.has(level)) columns.set(level, [])
+    columns.get(level).push(id)
+  }
+
+  const rectangles = []
+  const connections = []
+  const layoutIds = new Set()
+  let edgeIndex = 0
+  let nextMinigameNumber = 1
+
+  for (const [level, ids] of columns) {
+    ids.forEach((id, rowIndex) => {
+      const item = itemById.get(id)
+      const minigameMatch = item.storyID.match(/^M(\d+)$/i)
+      const isMinigame = item.text?.[0] === '(minigame)' || Boolean(minigameMatch)
+      const minigameNumber = isMinigame
+        ? (minigameMatch ? Number(minigameMatch[1]) : nextMinigameNumber++)
+        : null
+      const editor = item.editor
+      const hasLayout = editor && Number.isFinite(editor.x) && Number.isFinite(editor.y) && Number.isFinite(editor.width) && Number.isFinite(editor.height)
+      if (hasLayout) layoutIds.add(id)
+
+      rectangles.push({
+        id,
+        x: hasLayout ? editor.x : 100 + level * 280,
+        y: hasLayout ? editor.y : 100 + rowIndex * 140,
+        width: hasLayout ? editor.width : 200,
+        height: hasLayout ? editor.height : 90,
+        text: isMinigame ? '' : (Array.isArray(item.text) ? (item.text[0] ?? '') : ''),
+        isMinigame,
+        ...(minigameNumber != null ? { minigameNumber } : {}),
+        ...(item.backgroundImg ? { backgroundImg: item.backgroundImg } : {}),
+        ...(item.backgroundMusic ? { backgroundMusic: item.backgroundMusic } : {}),
+      })
+
+      const nextIds = Array.isArray(item.nextID) ? item.nextID : []
+      nextIds.forEach((targetStoryId, idx) => {
+        const targetId = storyIdToId.get(targetStoryId)
+        if (!targetId) return
+        const edge = {
+          id: `import-edge-${timestamp}-${edgeIndex++}`,
+          sourceId: id,
+          targetId,
+        }
+        if (isMinigame) {
+          edge.outcome = idx === 0 ? 'win' : 'lose'
+        } else if (Array.isArray(item.choice) && typeof item.choice[idx] === 'string' && item.choice[idx].trim()) {
+          edge.label = item.choice[idx].trim()
+        }
+        connections.push(edge)
+      })
+    })
+  }
+
+  return { rectangles, connections, firstNodeId, layoutIds }
 }

@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   analyzeGraphKey, graphKey, connectionGeometry, outputAnchor, connectionPresentation,
-  connectNodes, assignOutcome, reorderConnection, toggleMinigame as toggleMinigameNode,
-  connectionControls, canEditConnectionLabel, setConnectionLabel, removeNode, removeConnection, toggleFirstNode,
+  connectNodes, toggleMinigame as toggleMinigameNode,
+  canEditConnectionLabel, setConnectionLabel, removeNode, removeConnection, toggleFirstNode,
 } from '../logic/graph.js'
 import { createHistory, recordHistory, stepHistory, sameDocument } from '../logic/history.js'
-import { exportStory } from '../logic/exportStory.js'
+import { exportStory, importStoryJson } from '../logic/exportStory.js'
 import { visibleNodeLabel } from '../logic/displayLabels.js'
 
 function rectangleBetween(start, end) {
@@ -30,13 +30,38 @@ function hitRectangle(items, point) {
   return [...items].reverse().find((item) => point.x >= item.x && point.x <= item.x + item.width && point.y >= item.y && point.y <= item.y + item.height)
 }
 
+const STORAGE_KEY = 'visual-story-editor-document'
+
+function loadStoredDocument() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed?.rectangles) && Array.isArray(parsed?.connections)) {
+        return { rectangles: parsed.rectangles, connections: parsed.connections, firstNodeId: parsed.firstNodeId ?? null }
+      }
+    }
+  } catch {
+    // Ignore storage or parse errors
+  }
+  return { rectangles: [], connections: [], firstNodeId: null }
+}
+
 // Only document data belongs in history. Viewport and UI state stay independent.
 function useCanvasHistory() {
-  const [document, setDocument] = useState({ rectangles: [], connections: [], firstNodeId: null })
+  const [document, setDocument] = useState(loadStoredDocument)
   const currentRef = useRef(document)
   const historyRef = useRef(createHistory(document))
   const transactionRef = useRef(null)
   const [availability, setAvailability] = useState({ canUndo: false, canRedo: false })
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(document))
+    } catch {
+      // Ignore storage errors
+    }
+  }, [document])
 
   const refresh = useCallback(() => {
     const pending = transactionRef.current && !sameDocument(transactionRef.current, currentRef.current)
@@ -241,8 +266,48 @@ export default function Canvas() {
   const editingSessionRef = useRef(null)
   const [actionError, setActionError] = useState(null)
   const topologyKey = graphKey({ rectangles, connections, firstNodeId })
+  const fileInputRef = useRef(null)
+  const handleImportFile = async (event) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    try {
+      const text = await file.text()
+      const imported = importStoryJson(text)
+      const measurer = window.document.createElement('div')
+      measurer.style.position = 'absolute'
+      measurer.style.visibility = 'hidden'
+      measurer.style.pointerEvents = 'none'
+      measurer.style.left = '0'
+      measurer.style.top = '0'
+      window.document.body.appendChild(measurer)
+      try {
+        imported.rectangles = imported.rectangles.map((rect) => {
+          if (imported.layoutIds?.has(rect.id)) return rect
+          measurer.className = `${textClass} pt-9`
+          measurer.style.width = `${Math.max(1, rect.width - 4)}px`
+          measurer.textContent = `${rect.text ?? ''}\u200b`
+          return { ...rect, height: Math.max(minimumSize, measurer.scrollHeight + 4) }
+        })
+      } finally {
+        measurer.remove()
+      }
+      runGraphAction(() => ({
+        document: {
+          rectangles: imported.rectangles,
+          connections: imported.connections,
+          firstNodeId: imported.firstNodeId,
+        },
+        error: null,
+      }))
+      setSelectedId(null)
+      setSelectedConnectionId(null)
+      setActionError(null)
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Unable to import story JSON.')
+    }
+  }
   const graph = useMemo(() => analyzeGraphKey(topologyKey), [topologyKey])
-  const controls = connectionControls({ rectangles, connections, firstNodeId }, selectedConnectionId, graph)
 
   const endText = useCallback(() => {
     if (editingSessionRef.current?.kind === 'text') {
@@ -632,9 +697,25 @@ export default function Canvas() {
         </button>
         <button type="button" aria-label="Comment" title="Comment" disabled={!selected} onClick={() => editComment(selected)} className={`${buttonClass} text-xl text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40`}>#</button>
         <button type="button" disabled={!selected} onClick={fitToText} className="h-10 whitespace-nowrap rounded-lg px-3 text-xs font-medium text-slate-600 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-40">Fit to Text</button>
+        <button type="button" aria-label="Import JSON" title="Import JSON"
+          onClick={() => fileInputRef.current?.click()}
+          className="h-10 shrink-0 whitespace-nowrap rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-600 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">Import JSON</button>
+        <input ref={fileInputRef} type="file" accept=".json,application/json" onChange={handleImportFile} className="hidden" />
         <button type="button" aria-label="Export JSON" title="Export JSON"
           onClick={() => setActionError(exportStory({ rectangles, connections, firstNodeId }, graph).error)}
           className="h-10 shrink-0 whitespace-nowrap rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-600 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">Export JSON</button>
+        <button type="button" aria-label="Export with positioning data" title="Export with positioning data"
+          onClick={() => setActionError(exportStory({ rectangles, connections, firstNodeId }, graph, { includeLayout: true }).error)}
+          className="h-10 shrink-0 whitespace-nowrap rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-600 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">Export w/ Layout</button>
+        <button type="button" aria-label="Clear all" title="Clear all" disabled={!rectangles.length}
+          onClick={() => {
+            cancelGesture()
+            endText()
+            setSelectedId(null)
+            setSelectedConnectionId(null)
+            runGraphAction(() => ({ document: { rectangles: [], connections: [], firstNodeId: null }, error: null }))
+          }}
+          className="h-10 shrink-0 whitespace-nowrap rounded-lg border border-slate-200 px-3 text-xs font-medium text-rose-600 hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 disabled:cursor-not-allowed disabled:opacity-40">Clear All</button>
         <p aria-live="polite" className="sr-only">{tool} tool active. Escape cancels the current interaction.</p>
       </div>
       <div
@@ -721,7 +802,8 @@ export default function Canvas() {
                 <span aria-hidden="true" className="h-2.5 w-2.5 rounded-sm border border-blue-600 bg-white shadow-sm" />
               </button>
             ))}
-            <div className="absolute left-full top-1/2 z-10 ml-4 flex -translate-y-1/2 flex-col gap-2">
+            <div className="absolute left-full top-1/2 z-10 flex flex-col gap-2"
+              style={{ transform: `translateY(-50%) scale(${view.zoom})`, transformOrigin: 'left center', marginLeft: `${16 * view.zoom}px` }}>
               {graph.nodeStates.get(rectangle.id)?.outputs.map((output) => (
                 <button key={output.outcome ?? 'normal'} type="button" data-output={output.outcome ?? 'normal'}
                   aria-label={output.outcome ? `Connect ${output.label} from ${visibleNodeLabel(rectangle, graph, firstNodeId)}` : `Connect from ${visibleNodeLabel(rectangle, graph, firstNodeId)}`}
@@ -740,7 +822,8 @@ export default function Canvas() {
             const target = rectangles.find((item) => item.id === connection.targetId)
             if (!source || !target) return null
             const { start, end, labelPoint } = connectionGeometry(source, target, connection)
-            const presentation = connectionPresentation(connection, source)
+            const outgoingCount = connections.filter((item) => item.sourceId === connection.sourceId).length
+            const presentation = connectionPresentation(connection, source, !source.isMinigame && outgoingCount > 1)
             return <g key={connection.id}>
               {tool === 'text' && <line data-connection-text-hit={connection.id}
                 x1={start.x * view.zoom + view.x} y1={start.y * view.zoom + view.y}
@@ -773,23 +856,6 @@ export default function Canvas() {
         </details>}
         {actionError && <p role="alert" className="mt-2 text-red-700">{actionError}</p>}
       </aside>
-      {controls && <aside aria-label="Connection controls" className="absolute bottom-4 left-4 z-30 max-w-80 rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-600 shadow-lg">
-        <p className="font-semibold">Connection from {controls.sourceLabel}</p>
-        <p className="mt-1">{controls.orderText}</p>
-        {controls.isMinigame || controls.outcome ? <div className="mt-2">
-          <p>{controls.isMinigame ? 'Assign an outcome. Win/Lose labels are fixed.' : 'Stored outcome (inactive on a normal node).'}</p>
-          <div className="mt-2 flex gap-1">{controls.options.map((option) => (
-            <button key={option.value ?? 'unassigned'} type="button" aria-label={`Assign ${option.label}`} disabled={option.disabled} aria-pressed={controls.outcome === option.value}
-              onClick={() => runGraphAction((document) => assignOutcome(document, selectedConnectionId, option.value))}
-              className={`rounded border px-2 py-1 disabled:cursor-not-allowed disabled:opacity-40 ${controls.outcome === option.value ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-200 hover:bg-slate-50'}`}>{option.label}</button>
-          ))}</div>
-        </div> : null}
-        {!controls.isMinigame && <div className="mt-2 flex gap-2">
-          <button type="button" aria-label="Earlier branch" disabled={!controls.canEarlier} onClick={() => runGraphAction((document) => reorderConnection(document, selectedConnectionId, -1))} className="rounded border border-slate-200 px-2 py-1 hover:bg-slate-50 disabled:opacity-40">Earlier</button>
-          <button type="button" aria-label="Later branch" disabled={!controls.canLater} onClick={() => runGraphAction((document) => reorderConnection(document, selectedConnectionId, 1))} className="rounded border border-slate-200 px-2 py-1 hover:bg-slate-50 disabled:opacity-40">Later</button>
-        </div>}
-        {controls.isMinigame && controls.storedLabel && <p className="mt-2">Original label preserved: {controls.storedLabel}</p>}
-      </aside>}
       {selected && <div ref={measureRef} aria-hidden="true" className={`${textClass} ${nodeHasHeader(selected, graph.nodeStates.get(selected.id), firstNodeId === selected.id) ? 'pt-9' : ''} pointer-events-none invisible absolute left-0 top-0`} style={{ width: Math.max(1, selected.width - 4) }}>{(selected.text ?? '') + '\u200b'}</div>}
       <div role="group" aria-label="Canvas zoom" className="absolute bottom-4 right-4 flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-lg shadow-slate-900/10">
         <button type="button" aria-label="Zoom out" title="Zoom out" onClick={() => zoomFromCenter(1 / 1.2)} className={`${buttonClass} text-slate-600 hover:bg-slate-100`}>−</button>
